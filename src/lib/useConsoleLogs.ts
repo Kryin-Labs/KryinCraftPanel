@@ -61,7 +61,7 @@ export function useConsoleLogs(serverId: string | null, stream = 'console') {
       }
       if (controller.signal.aborted || document.visibilityState === 'hidden') return;
       loading = true;
-      let delay = 1_000;
+      let delay = 3_000;
       try {
         const params = new URLSearchParams({ serverId: server, limit: String(pageSize) });
         if (cursor) {
@@ -83,7 +83,7 @@ export function useConsoleLogs(serverId: string | null, stream = 'console') {
           setLoaded(true);
         }
         setError('');
-        delay = params.has('since') && page.logs.length === pageSize ? 0 : connected ? 10_000 : 1_000;
+        delay = params.has('since') && page.logs.length === pageSize ? 0 : connected ? 15_000 : 3_000;
       } catch (err) {
         if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load console logs.');
       } finally {

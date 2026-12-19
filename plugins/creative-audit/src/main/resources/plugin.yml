@@ -1,0 +1,5 @@
+name: CreativeAudit
+version: 1.3.0
+main: dev.kryin.creativeaudit.CreativeAuditPlugin
+api-version: '26.3'
+description: Logs creative inventory acquisitions, game mode changes, and player commands.

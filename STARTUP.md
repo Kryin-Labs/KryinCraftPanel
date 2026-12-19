@@ -2,6 +2,20 @@
 
 This guide covers the new unified CLI suite (`minecraft`), lifecycle scripts in `~`, status commands, and Playit tunnels for **Indian Node**.
 
+## Start automatically after a phone reboot
+
+1. Install [Termux:Boot](https://github.com/termux/termux-boot) from the same source as your Termux install, then open it once. In Android settings, set battery usage to **Unrestricted** for Termux and Termux:Boot where available.
+2. In Termux, from a checkout of this repository, install the boot hook:
+
+   ```bash
+   mkdir -p ~/.termux/boot
+   install -m 700 agent/termux-boot-start.sh ~/.termux/boot/kryincraft
+   ```
+
+3. Reboot and unlock the phone. Check `~/.local/state/kryincraft/boot.log` for startup output and confirm the server is online in the [mobile dashboard](https://kryincraftpanel.vercel.app/dashboard/console). The Windows bridge must also be available for the Bedrock tunnel.
+
+The boot hook runs `~/fullstart.sh` once per boot. If the node goes offline while the phone is still running, check `uptime`, Paper's `logs/latest.log`, and the portal agent log before starting it again. If ADB is available, capture `adb logcat -b all -d` soon after the outage and look for `com.termux`, `PhantomProcessList`, or `lmkd` around the failure time. This helps distinguish an Android process kill from a Paper crash or a connectivity problem. For UI access, add the dashboard to your phone's home screen from your browser.
+
 ---
 
 ## ☀️ Tomorrow Morning Startup (Cheat Sheet)

@@ -1,6 +1,6 @@
 import type { ServerStatus } from '@/types';
 
-export const deviceWindowMs = 10_000;
+export const deviceWindowMs = 20_000;
 export type DeviceState = 'checking' | 'connected' | 'reconnecting' | 'disconnected' | 'unavailable';
 
 export const deviceStatusLabel: Record<DeviceState, string> = {

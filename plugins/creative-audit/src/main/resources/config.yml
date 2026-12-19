@@ -1,0 +1,52 @@
+# Use the server's timezone by default. Example override: Asia/Kolkata
+timezone: ''
+
+discord:
+  # Posts startup, session and player-command embeds, then attaches the run log on shutdown.
+  enabled: false
+  # The CREATIVEAUDIT_DISCORD_WEBHOOK environment variable takes precedence.
+  webhook-url: ''
+
+commands:
+  enabled: true
+  # Match command names without the slash, regardless of case or plugin namespace.
+  ignore: [ping, help, list, tps, mspt]
+  # Keep these command names in the audit while hiding all their arguments.
+  # Add any private commands and aliases from your installed plugins.
+  redact-arguments:
+    - login
+    - l
+    - log
+    - register
+    - reg
+    - changepassword
+    - changepass
+    - password
+    - passwd
+    - resetpassword
+    - unregister
+    - auth
+    - authme
+    - authenticate
+    - 2fa
+    - totp
+    - otp
+    - pin
+    - link
+    - discord
+    - email
+    - msg
+    - message
+    - m
+    - pm
+    - tell
+    - whisper
+    - w
+    - reply
+    - r
+    - emsg
+    - etell
+    - ereply
+    - mail
+    - sudo
+    - execute

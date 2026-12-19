@@ -278,7 +278,7 @@ export function ServerStoreProvider({ children }: { children: React.ReactNode })
       inFlight = syncLiveServerData().finally(() => {
         inFlight = undefined;
         if (!controller.signal.aborted && document.visibilityState === 'visible') {
-          interval = setTimeout(refresh, observedDevice === 'reconnecting' || (nextServerId && pendingPower.current.has(nextServerId)) ? 1_000 : 3_000);
+          interval = setTimeout(refresh, observedDevice === 'reconnecting' || (nextServerId && pendingPower.current.has(nextServerId)) ? 2_000 : 10_000);
         }
       });
       return inFlight;

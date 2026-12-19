@@ -67,7 +67,7 @@ export async function deliverPanelCommand(
     }
 
     while (Date.now() < deadline) {
-      await delay(Math.min(550, Math.max(0, deadline - Date.now())));
+      await delay(Math.min(1_000, Math.max(0, deadline - Date.now())));
       try {
         const receipt = await checkCommand(serverId, id, Math.max(150, Math.min(1_500, deadline - Date.now())));
         if (delivered(receipt)) return receipt;

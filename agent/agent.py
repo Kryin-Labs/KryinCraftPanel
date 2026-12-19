@@ -26,6 +26,7 @@ import subprocess
 import urllib.request
 import urllib.error
 import threading
+import queue
 
 # Default Configuration
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent.json")
@@ -37,12 +38,21 @@ config = {
     "rconHost": "127.0.0.1",
     "rconPort": 25575,
     "rconPassword": "334001",
-    "heartbeatInterval": 3,
-    "commandPollInterval": 0.25,
-    "logPollInterval": 0.5,
+    "heartbeatInterval": 7,
+    "commandPollInterval": 0.5,
+    "idleCommandPollInterval": 7,
+    "logPollInterval": 3.0,
+    "playerPollInterval": 30.0,
+    "backupPollInterval": 60.0,
 }
 
 log_lock = threading.Lock()
+pending_commands_queue = queue.Queue()
+burst_event = threading.Event()
+burst_until = 0.0
+heartbeat_supports_commands = False
+last_players_digest = None
+last_players_post_time = 0.0
 
 if os.path.exists(CONFIG_FILE):
     try:
@@ -315,8 +325,8 @@ def determine_status():
 
     return current_status, pid, is_mc_running
 
-def send_heartbeat(forced_status=None):
-    global current_status, transition_start_time, online_players_cache
+def send_heartbeat(forced_status=None, include_commands=False):
+    global current_status, transition_start_time, online_players_cache, burst_until, heartbeat_supports_commands
     if forced_status:
         current_status = forced_status
         if forced_status in ("starting", "stopping"):
@@ -340,12 +350,21 @@ def send_heartbeat(forced_status=None):
         "online_players": online_count,
         "max_players": props.get("max-players", 20),
     }
+    if include_commands:
+        data["include_commands"] = True
     res = api_post("/api/agent/heartbeat", data)
     if "error" in res:
         print(f"[!] Heartbeat error: {res['error']}")
     else:
         status_str = f"{status.upper()} (PID {pid}, Port: {server_port}, Players: {online_count}/{props.get('max-players', 20)})"
         print(f"[✓] Heartbeat sent: Minecraft is {status_str}")
+        if include_commands and isinstance(res.get("commands"), list):
+            heartbeat_supports_commands = True
+            if res["commands"]:
+                for cmd in res["commands"]:
+                    pending_commands_queue.put(cmd)
+                burst_until = max(burst_until, time.time() + 30.0)
+                burst_event.set()
 
 def sync_logs():
     """Tails real logs/latest.log and streams new lines to the website console."""
@@ -824,8 +843,17 @@ def sync_players():
             **{key: value for key, value in snapshot.items() if changed and key not in ("last_saved", "last_known_name", "stats_version")},
         })
 
-    # Upload actual save data once per file revision. Status and ping remain cheap periodic updates.
+    # Upload actual save data once per file revision. Skip identical idle snapshots to stay well within Vercel limits.
+    global last_players_digest, last_players_post_time
+    digest = hashlib.sha256(
+        json.dumps(players_list, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    now_ts = time.time()
+    if not version_changes and digest == last_players_digest and (now_ts - last_players_post_time) < 300.0:
+        return
+
     batch_size = 5 if version_changes else 50
+    all_succeeded = True
     for offset in range(0, len(players_list), batch_size):
         batch = players_list[offset:offset + batch_size]
         response = api_post("/api/agent/players", {"players": batch})
@@ -833,6 +861,11 @@ def sync_players():
             for row in batch:
                 if row["uuid"] in version_changes:
                     uploaded_player_files[row["uuid"]] = version_changes[row["uuid"]]
+        else:
+            all_succeeded = False
+    if all_succeeded:
+        last_players_digest = digest
+        last_players_post_time = now_ts
 
 def launch_minecraft():
     for filename in ("run.sh", "start.sh"):
@@ -849,11 +882,28 @@ def launch_minecraft():
     for attempt in range(2):
         try:
             subprocess.Popen(command, cwd=SERVER_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
+            break
         except OSError:
             if attempt:
                 raise
             time.sleep(0.5)
+
+    bedrock_start_script = config.get("bedrockStartScript")
+    if isinstance(bedrock_start_script, str) and bedrock_start_script.strip():
+        try:
+            subprocess.run(
+                ["bash", os.path.expanduser(bedrock_start_script.strip())],
+                cwd=SERVER_DIR,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                timeout=20,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"[!] Could not launch the Bedrock tunnel: {error}")
+
 
 UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024
 UPLOAD_PART_PREFIX = ".kryin-upload-"
@@ -1024,11 +1074,11 @@ def run_file_operation(action, payload):
     return {"success": True}
 
 
-def poll_and_execute_commands():
-    global current_status, transition_start_time, log_file_pos
-    res = api_get("/api/agent/commands")
-    commands = res.get("commands", []) if isinstance(res, dict) else []
-
+def execute_commands(commands):
+    global current_status, transition_start_time, log_file_pos, burst_until
+    if not commands:
+        return False
+    burst_until = max(burst_until, time.time() + 30.0)
     for cmd in commands:
         cmd_id = cmd.get("id")
         payload = cmd.get("payload", {}) if isinstance(cmd.get("payload"), dict) else {}
@@ -1324,16 +1374,43 @@ def poll_and_execute_commands():
             "file_upload": cmd_type == "UPLOAD_FILE_CHUNK",
         })
         print(f"[✓] Command {cmd_id} finished: {output[:120]}")
+    return True
+
+def poll_and_execute_commands():
+    res = api_get("/api/agent/commands")
+    commands = res.get("commands", []) if isinstance(res, dict) else []
+    return execute_commands(commands)
 
 def command_worker_loop():
-    print("[Agent] Fast-poll command worker thread active (sub-300ms latency).", flush=True)
-    poll_interval = max(0.2, min(float(config.get("commandPollInterval", 0.25)), 1.0))
+    print("[Agent] Adaptive command worker thread active (piggybacked idle + burst mode).", flush=True)
+    burst_interval = max(0.35, min(float(config.get("commandPollInterval", 0.5)), 2.0))
+    idle_fallback_interval = max(6.0, float(config.get("idleCommandPollInterval", 7.0)))
     while True:
         try:
-            poll_and_execute_commands()
+            queued = []
+            while True:
+                try:
+                    queued.append(pending_commands_queue.get_nowait())
+                except queue.Empty:
+                    break
+            if queued:
+                execute_commands(queued)
+                continue
+
+            if time.time() < burst_until:
+                poll_and_execute_commands()
+                burst_event.clear()
+                burst_event.wait(timeout=burst_interval)
+            elif not heartbeat_supports_commands:
+                poll_and_execute_commands()
+                burst_event.clear()
+                burst_event.wait(timeout=idle_fallback_interval)
+            else:
+                burst_event.clear()
+                burst_event.wait(timeout=5.0)
         except Exception as e:
             print(f"[!] Command poll error: {e}", flush=True)
-        time.sleep(poll_interval)
+            time.sleep(2.0)
 
 
 def read_backup_key():
@@ -1458,6 +1535,7 @@ def collect_backup_configs(policy):
 
 
 def backup_worker_loop():
+    backup_interval = max(30.0, float(config.get("backupPollInterval", 60.0)))
     while True:
         token = read_backup_key()
         if token:
@@ -1471,7 +1549,7 @@ def backup_worker_loop():
                     })
             except (OSError, ValueError, KeyError, TypeError):
                 print("[Backup] Could not collect configuration files. The job will retry.", flush=True)
-        time.sleep(8 if token else 30)
+        time.sleep(backup_interval if token else max(60.0, backup_interval))
 
 
 def main():
@@ -1487,8 +1565,12 @@ def main():
     cmd_thread.start()
     threading.Thread(target=backup_worker_loop, daemon=True, name="KryinBackupWorker").start()
 
-    print("[Agent] Polling loop running. Press Ctrl+C to stop.", flush=True)
-    send_heartbeat()
+    hb_interval = max(6.0, float(config.get("heartbeatInterval", 7)))
+    log_interval = max(2.0, float(config.get("logPollInterval", 3.0)))
+    player_interval = max(15.0, float(config.get("playerPollInterval", 30.0)))
+
+    print(f"[Agent] Polling loop running (hb={hb_interval}s, logs={log_interval}s, players={player_interval}s). Press Ctrl+C to stop.", flush=True)
+    send_heartbeat(include_commands=True)
     sync_logs()
     sync_players()
     last_hb = time.time()
@@ -1497,19 +1579,19 @@ def main():
 
     while True:
         now = time.time()
-        if now - last_hb >= config.get("heartbeatInterval", 3):
-            send_heartbeat()
+        if now - last_hb >= hb_interval:
+            send_heartbeat(include_commands=True)
             last_hb = now
 
-        if now - last_log_sync >= config.get("logPollInterval", 0.5):
+        if now - last_log_sync >= log_interval:
             sync_logs()
             last_log_sync = now
 
-        if now - last_player_time >= 8.0:
+        if now - last_player_time >= player_interval:
             sync_players()
             last_player_time = now
 
-        time.sleep(0.15)
+        time.sleep(0.25)
 
 if __name__ == "__main__":
     try:
