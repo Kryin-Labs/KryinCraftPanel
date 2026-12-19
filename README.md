@@ -1,3 +1,11 @@
+<div align="center">
+
+![KryinCraftPanel Hero Banner](./docs/images/hero-banner.jpg)
+
+> **Mobile-first Minecraft server management dashboard for Paper 26.3 & Geyser Cross-Play running on Android/Termux via outbound Python agent and Supabase.**
+
+</div>
+
 # KryinCraftPanel 🎮📱
 
 > Ultralight, secure, mobile-first Minecraft server management panel for **Paper 26.3** running on **Indian Node** under Android & Termux.
